@@ -238,6 +238,23 @@ install:
 	@echo "[MAKEFILE]: Updating dependency map..."
 	@depmod -a
 
+	@# Kylin's KySec exec control labels every newly written file "unknown"
+	@# and refuses to load an "unknown" module: at boot, with no desktop to
+	@# ask, systemd-modules-load gets "Permission denied" for every driver
+	@# installed above. Marking the installed files "verified" is what an
+	@# administrator approving them does; the label goes with the files when
+	@# "make uninstall" removes them. Systems without KySec skip this step.
+	@if command -v kysec_set >/dev/null 2>&1; then \
+		echo "[MAKEFILE]: Marking installed modules verified for KySec exec control..."; \
+		TARGET_DIR="/lib/modules/$(KERNEL_VERSION)/extra/$(BOARD_NAME)"; \
+		for KO in $$(find "$$TARGET_DIR" -name '*.ko*' 2>/dev/null); do \
+			if kysec_set -n exectl -v verified "$$KO"; then \
+				echo "    [+] Verified: $$KO"; \
+			else \
+				echo "    [!] kysec_set failed for $$KO: it will not load while exec control is on"; \
+			fi; \
+		done; \
+	fi
 
 	@echo "[MAKEFILE]: Loading modules now..."
 	@$(foreach drv, $(DRIVERS), \

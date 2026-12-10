@@ -79,7 +79,8 @@ not wire the GPIO header out. Every other key comes from the base, so a register
 fix on the SBC reaches the box PC with no second edit. `scripts/config.sh`,
 `Makefile` and `Kbuild` (through `scripts/board-conf.mk`) all merge the two files
 the same way; `bash scripts/config.sh --merged configs/boards/EPC-TWL.conf`
-prints the result.
+prints the result, with one value line per key and each value trimmed of blanks
+and of a trailing comment.
 
 One level only: the base must be a full board file. A missing base, a base that
 sets `CONFIG_BOARD_BASE` itself, and a file that names itself are refused. A
@@ -109,9 +110,11 @@ under `src/hal/` first.
 | Subsystem        | `MAKE_*_DEVICE` | `MAKE_*_CHIPSET` | Extra              | HAL source                                   |
 |------------------|-----------------|------------------|--------------------|----------------------------------------------|
 | Watchdog (WDT)   | `ec`            | `ite`            | board-wide `CONFIG_CHIPID` (e.g. `0x5782`) | `src/hal/ec/ite.c`, `ite_wdt.c`        |
+| Watchdog (WDT)   | `ec`            | `csec2010`       | board-wide `CONFIG_CHIPID` (`0x2010`) | `src/hal/ec/csec2010.c`, `csec2010_wdt.c` |
 | Watchdog (WDT)   | `sio`           | `f81966`         | board-wide `CONFIG_CHIPID` (e.g. `0x1502`) | `src/hal/sio/f81966.c`, `f81966_wdt.c` |
 | Watchdog (WDT)   | `sio`           | `nct61x6d`       | board-wide `CONFIG_CHIPID` (e.g. `0xD282`) | `src/hal/sio/nct61x6d.c`, `nct61x6d_wdt.c` |
 | Hardware Monitor | `ec`            | `ite`            | board-wide `CONFIG_CHIPID` | `src/hal/ec/ite.c`, `ite_hwm.c`              |
+| Hardware Monitor | `ec`            | `csec2010`       | board-wide `CONFIG_CHIPID` | `src/hal/ec/csec2010.c`, `csec2010_hwm.c` |
 | Hardware Monitor | `sio`           | `f81966`         | board-wide `CONFIG_CHIPID` | `src/hal/sio/f81966.c`, `f81966_hwm.c`       |
 | Hardware Monitor | `sio`           | `nct61x6d`       | board-wide `CONFIG_CHIPID` | `src/hal/sio/nct61x6d.c`, `nct61x6d_hwm.c`   |
 | GPIO             | `smb`           | `nct5655`        | `MAKE_GPIO_PROTOCOL=i801` | `src/hal/smb/nct5655.c`, `i801.c`, `nct5655_gpio.c` |
@@ -119,13 +122,16 @@ under `src/hal/` first.
 | GPIO             | `smb`           | `pca9555`        | `MAKE_GPIO_PROTOCOL=i801` | `src/hal/smb/pca9555.c`, `i801.c`, `pca9555_gpio.c` |
 | GPIO             | `smb`           | `pca9555`        | `MAKE_GPIO_PROTOCOL=zhaoxin` | `src/hal/smb/pca9555.c`, `zhaoxin.c`, `pca9555_gpio.c` |
 | GPIO             | `ec`            | `ite`            | board-wide `CONFIG_CHIPID`; `CONFIG_GPIO_REG_*` optional | `src/hal/ec/ite.c`, `ite_gpio.c` |
+| GPIO             | `ec`            | `csec2010`       | board-wide `CONFIG_CHIPID`; `CONFIG_GPIO_DIR_FIXED=1` | `src/hal/ec/csec2010.c`, `csec2010_gpio.c` |
 | MISC             | `ec`            | `ite`            | board-wide `CONFIG_CHIPID` | `src/hal/ec/ite.c`, `ite_misc.c`             |
+| MISC             | `ec`            | `csec2010`       | board-wide `CONFIG_CHIPID` | `src/hal/ec/csec2010.c`, `csec2010_misc.c`   |
 
 > **`CONFIG_CHIPID` is one key per board, not one per subsystem.** A board
 > names the chip it carries a single time — in whichever subsystem block
 > comes first in its `.conf` — and every subsystem that board builds over the
-> `ite` / `f81966` / `nct61x6d` chip HALs reads that same key. `scripts/config.sh`
-> requires it for any board that builds a subsystem over one of these three
+> `ite` / `csec2010` / `f81966` / `nct61x6d` chip HALs reads that same key.
+> `scripts/config.sh` requires it for any board that builds a subsystem over
+> one of these four
 > chip HALs, and each HAL's own C source carries a build-time check that
 > rejects a declared value that chip can never be.
 
@@ -160,10 +166,27 @@ CONFIG_WDT_CHIPSET=ite
 CONFIG_CHIPID=0x5782
 ```
 
-> **Comments must be on their own line** — see §3. A trailing `# ...` after a
-> value becomes *part of the value*, so `CONFIG_CHIPID=0x5782 # note` would
-> emit `#define CONFIG_CHIPID "0x5782 # note"` (a broken string, not a
-> number). Every example below follows this rule.
+> **Keep comments on their own line** — see §3. `config.sh` cuts a trailing
+> `# ...` off a value, so `CONFIG_CHIPID=0x5782 # note` still emits
+> `#define CONFIG_CHIPID 0x5782`, but other readers of a `.conf` do not all
+> read such a line the same way. Every example below follows this rule.
+
+A watchdog on the csec2010 EC (`MAKE_WDT_CHIPSET=csec2010`) also names its
+register addresses, and `config.sh` stops the build when one is missing. Each
+HIGH address must be the LOW address plus one. `CONFIG_WDT_ENABLE=0` means the
+board has no enable register: start then needs no write, and stop writes 0 to
+the timeout register.
+
+```ini
+# timeout (seconds), write-only: low byte, then high byte at LOW + 1
+CONFIG_WDT_TIMEOUT_LOW=0x24
+CONFIG_WDT_TIMEOUT_HIGH=0x25
+# enable, write-only: bit 0 = start / stop; 0 = no enable register
+CONFIG_WDT_ENABLE=0x20
+# countdown, read-only: low byte, then high byte at LOW + 1
+CONFIG_WDT_TIMER_LOW=0x32
+CONFIG_WDT_TIMER_HIGH=0x33
+```
 
 ### 2.2 Hardware Monitor (HWM)
 
@@ -331,15 +354,22 @@ Consequences to keep in mind:
 * **Always quote text labels** (`"CPU Temp"`), otherwise a multi-word label
   becomes a broken string and stray defines.
 * **Lines are split on the first `=`.** Don't put a bare `=` inside a value.
-* **No trailing inline comments.** `config.sh` takes everything after the first
-  `=` as the value, so `CONFIG_HWM_VOLTAGE_1_LSB=13 # step` becomes the string
-  `"13 # step"` instead of the integer `13`. Put every comment on its **own
-  line** (a line starting with `#`). This is why the real board `.conf` files
-  never annotate a value line inline.
+* **No trailing inline comments.** `config.sh` cuts a value at the first `#`
+  outside quotes and trims the blanks left over, so
+  `CONFIG_HWM_VOLTAGE_1_LSB=13 # step` emits the integer `13`; a `#` inside a
+  `"..."` string, or the char `'#'`, is data and stays. The rule is a convention
+  for the other readers of a `.conf`. `Makefile` and `Kbuild` include the file
+  in `make` (through `scripts/board-conf.mk`), where an unescaped `#` starts a
+  comment even inside quotes, and only the `MAKE_*` subsystem values are trimmed;
+  a plain `grep` over the file sees the whole line. Put every comment on its
+  **own line** (a line starting with `#`), where it cannot become part of a
+  value. The real board `.conf` files annotate no value line inline.
 * A line whose key isn't `_MAP`/`_CONFIG` and whose value is a bare word gets
   auto-quoted — that's why `CONFIG_WDT_CHIPSET=ite` safely becomes `"ite"`.
-* Full-line comments (`# ...`) and blank lines are ignored, so annotate freely
-  **on their own lines**.
+* Full-line comments (`# ...`) and blank lines are ignored, indented or not, so
+  annotate freely **on their own lines**.
+* **A key set twice in one file takes its last line**, as in `make`. The header
+  and `--merged` carry that line alone.
 
 ---
 
@@ -392,9 +422,10 @@ mistakes:
 
 * an unquoted multi-word value, e.g. `#define CONFIG_..._LABEL CPU Temp` — a
   label that was not wrapped in `"..."`;
-* a **quoted number**, e.g. `#define CONFIG_CHIPID "0x5782 # note"` — caused
-  by a trailing inline comment on the value line (see §3). Chip IDs, registers,
-  and resistors must come out as bare numbers.
+* a **quoted number**, e.g. `#define CONFIG_HWM_VOLTAGE_1_LSB "13 step"` —
+  the value holds more than the number: a note whose `#` is missing
+  (`CONFIG_HWM_VOLTAGE_1_LSB=13 step`), or quotes around the number. Chip IDs,
+  registers, and resistors must come out as bare numbers.
 
 A quick sanity grep:
 
@@ -427,7 +458,10 @@ After `sudo make BOARD_NAME=<BOARD_NAME> install` loads the modules:
 It finds the chip by its `[gpio]` label, drives the first half of the lines and
 reads them back on the second half (and vice-versa), so it requires the pins to
 be **physically shorted in pairs** (`pin0↔pin4`, `pin1↔pin5`, … for an 8-line
-part; `pin0↔pin8`, … for 16 lines):
+part; `pin0↔pin8`, … for 16 lines). On a board whose EC fixes each line's
+direction, it first asks the kernel which lines it will read and which it will
+drive, runs only the directions the kernel allows and reports the others as
+skipped:
 
 ```bash
 sudo ./test/test-gpio.sh
@@ -440,7 +474,7 @@ Manual GPIO checks with `libgpiod` (`gpiodetect`, `gpioinfo`, `gpioget`,
 reboot behaviour.
 
 **Hardware Monitor** — once `hwm.ko` is loaded, the sensors appear under
-the board's HWM chip name (`ite`, `nct61x6d` or `f81966` — e.g. `sensors`
+the board's HWM chip name (`ite`, `csec2010`, `nct61x6d` or `f81966` — e.g. `sensors`
 from `lm-sensors`, or `/sys/class/hwmon/hwmonX/`).
 Check that each enabled channel's label matches the `.conf` and that readings are
 physically plausible (correct rails, temperatures, fan RPM). Wrong `R1/R2` or

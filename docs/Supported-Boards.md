@@ -109,6 +109,7 @@ all -- a missing marker is not evidence of testing).
 | ESM-EHL | WDT, HWM | No |  |
 | ESM-EHLC | WDT, HWM, GPIO | No |  |
 | ESM-KX60G | WDT, HWM, GPIO, MISC | Yes | 2026-07-07 |
+| ESM-KX60GC | WDT, HWM, GPIO, MISC | No |  |
 | ESM-RPL | WDT, HWM, GPIO | No |  |
 | ESM-RPLC | WDT, HWM, GPIO | No |  |
 | ESM-SKLH | WDT, HWM, GPIO | No |  |

@@ -24,7 +24,7 @@ hard-coded in the driver. Each board has its own file under `configs/boards/`.
 lsmod | grep hwm
 
 # Find this driver's hwmon device (it registers under the board's HWM chip
-# name -- one of "ite", "nct61x6d" or "f81966", from CONFIG_HWM_CHIPSET)
+# name -- one of "ite", "csec2010", "nct61x6d" or "f81966", from CONFIG_HWM_CHIPSET)
 grep -H . /sys/class/hwmon/hwmon*/name
 # e.g. /sys/class/hwmon/hwmon3/name:ite
 ```
@@ -171,6 +171,8 @@ echo 60 | sudo tee pwm2   # set it to 60% duty (root)
 echo 60 | sudo tee ../pwm2
 ```
 
+**A write the driver cannot read is refused, and the fan keeps its duty.** The driver reads the value as one whole decimal number, and the newline that `echo` adds is fine. A negative number, letters, or anything after the digits (`-1`, `abc`, `60abc`) makes the write fail with an error, and so does a number too large to hold (for example `4294967296`). Nothing is sent to the fan controller in these cases, so check that the write succeeded when a script sets a duty. A whole number above 100 that is not too large to hold is not an error: the driver sets 100 %. All of this is the same on `pwm/pwmN` and on the flat `pwmN`, and on every chip the driver supports.
+
 **Read the labels before you write.** The lowest channel a board has is not always `pwm1`, and it is not always a fan — on the boards checked so far — ARC-SKLU, EBM-BYTS, EPX-APLP, EPX-EHLP and EZX-EHLP — the lowest one present is `pwm3`, and on EMX-MTLP it is `pwm2`. On every one of those the lowest channel is the **backlight**; a board not in this list can carry the same quirk, so read the labels rather than assume `pwm1` is safe. Writing a fan duty to it dims the display. The `_label` listing above is what tells you which number is the fan on the board in front of you.
 
 The flat path has no PWM label files, and cannot — the kernel's hwmon core has no PWM label attribute. That is the one thing `pwm/` gives you that the flat path does not; the channel numbers themselves are identical.
@@ -194,7 +196,7 @@ The flat path has no PWM label files, and cannot — the kernel's hwmon core has
   tach register reads a nonsense RPM. Verify these against the board's EC
   register map before trusting the numbers.
 * **Which chip am I looking at?** This driver registers under the board's
-  HWM chip name (`ite`, `nct61x6d` or `f81966`, from `CONFIG_HWM_CHIPSET`);
+  HWM chip name (`ite`, `csec2010`, `nct61x6d` or `f81966`, from `CONFIG_HWM_CHIPSET`);
   other `hwmonX` nodes on the system (CPU package, NVMe, etc.) are unrelated.
   Match by `cat /sys/class/hwmon/hwmon*/name`.
 * **`sensors` shows raw `inN` names instead of labels.** The labels are exposed

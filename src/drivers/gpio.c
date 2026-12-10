@@ -83,6 +83,26 @@ static int __gpio_chip_direction_output(struct gpio_chip *gc,
 }
 
 /**
+ * @get_direction: returns 1 for input, 0 for output, or a negative error number.
+ */
+static int __gpio_chip_get_direction(struct gpio_chip *gc, unsigned int offset)
+{
+	struct priv_data *priv = gpiochip_get_data(gc);
+	struct bctrl_desc *desc = priv->desc;
+	u16 dir = 0;
+	s32 ret;
+
+	ret = hal_gpio_read_direction(desc, (u16)offset, &dir);
+	if (ret < 0) {
+		log_err("Failed to read GPIO direction at offset %u: %d\n", offset,
+			ret);
+		return ret;
+	}
+
+	return (int)dir;
+}
+
+/**
  * @get: returns value for signal "offset", 0=low, 1=high, or negative error
  */
 static int __gpio_chip_get(struct gpio_chip *gc, unsigned int offset)
@@ -150,6 +170,7 @@ struct gpio_chip __gpio_chip = {
 	.ngpio = CONFIG_GPIO_PIN_NUM,
 	.direction_input = __gpio_chip_direction_input,
 	.direction_output = __gpio_chip_direction_output,
+	.get_direction = __gpio_chip_get_direction,
 	.get = __gpio_chip_get,
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
 	.set = __gpio_chip_set,

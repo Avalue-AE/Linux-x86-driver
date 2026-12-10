@@ -100,8 +100,10 @@ extern s32 hal_gpio_write_value(struct bctrl_desc *dev, u16 pin, u16 val);
  * Read the direction of a GPIO pin
  * @dev: Pointer to the gpio_device structure
  * @pin: Pin number to read
- * @out: Pointer to store the read direction (0 = input, 1 = output)
- * @return Postive value on success, negative error code on failure
+ * @out: Pointer to store the read direction (1 = input, 0 = output), the
+ *	same values hal_gpio_write_direction() takes and gpiolib's
+ *	get_direction() returns
+ * @return 0 on success, negative error code on failure
  */
 extern s32 hal_gpio_read_direction(struct bctrl_desc *dev, u16 pin, u16 *out);
 
@@ -109,7 +111,7 @@ extern s32 hal_gpio_read_direction(struct bctrl_desc *dev, u16 pin, u16 *out);
  * Write a direction to a GPIO pin
  * @dev: Pointer to the gpio_device structure
  * @pin: Pin number to write
- * @dir: Direction to write (0 = input, 1 = output)
+ * @dir: Direction to write (1 = input, 0 = output)
  * @return 0 on success, negative error code on failure
  */
 extern s32 hal_gpio_write_direction(struct bctrl_desc *dev, u16 pin, u16 dir);

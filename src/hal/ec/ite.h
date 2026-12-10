@@ -4,9 +4,6 @@
 
 #include "hal/ec/ec.h"
 
-#define ITE_EC_INDEX_PORT(n) (0x2E + (n) * 2)
-#define ITE_EC_DATA_PORT(n) (ITE_EC_INDEX_PORT(n) + 1)
-
 #define ITE_EC_BRAM_INDEX_PORT(n) (0x912 + (n) * 2)
 #define ITE_EC_BRAM_DATA_PORT(n) (ITE_EC_BRAM_INDEX_PORT(n) + 1)
 

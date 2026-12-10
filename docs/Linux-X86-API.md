@@ -370,6 +370,16 @@ echo 60 | sudo tee pwm2   # set it to 60% duty (root)
 echo 60 | sudo tee ../pwm2
 ```
 
+**A write the driver cannot read is refused, and the fan keeps its duty.**
+The driver reads the value as one whole decimal number, and the newline that
+`echo` adds is fine. A negative number, letters, or anything after the digits
+(`-1`, `abc`, `60abc`) makes the write fail with an error, and so does a
+number too large to hold (for example `4294967296`). Nothing is sent to the
+fan controller in these cases, so check that the write succeeded when a
+script sets a duty. A whole number above 100 that is not too large to hold is
+not an error: the driver sets 100 %. All of this is the same on `pwm/pwmN`
+and on the flat `pwmN`, and on every chip the driver supports.
+
 > **⚠️ Read the label before you write.** Not every board's lowest-numbered
 > PWM channel is a fan — on some boards the lowest channel present controls
 > the **display backlight** instead, and writing a fan duty value to it will

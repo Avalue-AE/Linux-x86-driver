@@ -72,17 +72,107 @@ fi
 echo "Using gpioset hold: ${GPIOSET_HOLD:-none needed, this gpioset holds until interrupted}"
 
 
+# Find out which lines the kernel will drive and which it will read. On a board
+# whose GPIO bank belongs to the EC, each line's direction is fixed: the kernel
+# refuses a request in the other direction with "Operation not supported", so the
+# map is found by making the requests rather than assumed from the pin numbers.
+# A line is readable when gpioget succeeds and drivable when gpioset holds its
+# value for the probe; 124 is the timeout firing on a gpioset that kept the line,
+# and 0 is one that set it and exited.
+#
+# The refusal is told apart by its text, and libgpiod prints the text of errno
+# through strerror(), which follows the caller's locale: a bench logged in with
+# a non-English LANG gets the refusal in another language, matches nothing here,
+# and would see every EC-fixed line reported as a probe fault. Both probe calls
+# therefore run with LC_ALL=C, which also overrides LANGUAGE, so the text is the
+# English one the match below names.
+#
+# Only that one refusal means "the EC fixed this line". A request that fails any
+# other way -- a line another process holds, a tool that cannot run -- says nothing
+# about the line's direction, so it is recorded as a probe fault, and every pair
+# that needs that request FAILS instead of being skipped. Skipping on any failure
+# would let a bench where a line cannot be tested at all report success.
+REFUSED="Operation not supported"
+CAN_READ=""
+CAN_DRIVE=""
+declare -A READ_FAULT=()
+declare -A DRIVE_FAULT=()
+for ((i = 0; i < GPIO_LINES; i++)); do
+	if msg=$(LC_ALL=C gpioget $GPIO_CHIP "$i" 2>&1 >/dev/null); then
+		CAN_READ="${CAN_READ:+$CAN_READ }$i"
+	elif [[ "$msg" != *"$REFUSED"* ]]; then
+		msg="${msg%%$'\n'*}"
+		READ_FAULT[$i]="${msg:-no error message}"
+	fi
+	msg=$(LC_ALL=C timeout 0.5 gpioset $GPIOSET_HOLD $GPIO_CHIP "$i=0" 2>&1 >/dev/null)  # unchecked-ok: the exit status is read on the next line; a refused request is the answer this probe records
+	probe_rc=$?
+	if [ "$probe_rc" -eq 0 ] || [ "$probe_rc" -eq 124 ]; then
+		CAN_DRIVE="${CAN_DRIVE:+$CAN_DRIVE }$i"
+	elif [[ "$msg" != *"$REFUSED"* ]]; then
+		msg="${msg%%$'\n'*}"
+		DRIVE_FAULT[$i]="${msg:-no error message}"
+	fi
+done
+echo "Probed line directions: readable as input: ${CAN_READ:-none}; drivable as output: ${CAN_DRIVE:-none}"
+PROBE_FAULTS=$((${#READ_FAULT[@]} + ${#DRIVE_FAULT[@]}))
+for ((i = 0; i < GPIO_LINES; i++)); do
+	if [ -n "${READ_FAULT[$i]+set}" ]; then
+		echo "Probe fault: line $i could not be read: ${READ_FAULT[$i]}"
+	fi
+	if [ -n "${DRIVE_FAULT[$i]+set}" ]; then
+		echo "Probe fault: line $i could not be driven: ${DRIVE_FAULT[$i]}"
+	fi
+done
+
+is_listed() {
+	# args: line, space-separated list. Succeeds when the line is in the list.
+	case " $2 " in
+	*" $1 "*) return 0 ;;
+	esac
+	return 1
+}
+
+# A line the kernel refused in one direction or both is fixed by the EC. A line
+# whose request failed for another reason is not counted here: it is a probe
+# fault above, and which direction it allows is not known.
+DIRECTION_FIXED=0
+for ((i = 0; i < GPIO_LINES; i++)); do
+	refused_read=0
+	refused_drive=0
+	if ! is_listed "$i" "$CAN_READ" && [ -z "${READ_FAULT[$i]+set}" ]; then
+		refused_read=1
+	fi
+	if ! is_listed "$i" "$CAN_DRIVE" && [ -z "${DRIVE_FAULT[$i]+set}" ]; then
+		refused_drive=1
+	fi
+	if [ "$refused_read" -eq 1 ] || [ "$refused_drive" -eq 1 ]; then
+		DIRECTION_FIXED=$((DIRECTION_FIXED + 1))
+	fi
+done
+if [ "$DIRECTION_FIXED" -gt 0 ]; then
+	echo "Direction mode: fixed by the EC -- $DIRECTION_FIXED of $GPIO_LINES line(s) allow only one direction; the directed tests run in the directions the kernel allows."
+elif [ "$PROBE_FAULTS" -eq 0 ]; then
+	echo "Direction mode: changeable -- every line can be read and driven, so every directed test runs."
+else
+	echo "Direction mode: not settled -- $PROBE_FAULTS request(s) failed for a reason other than a refused direction, listed above; the pairs that need them are reported FAILED."
+fi
+
 # Test each GPIO line pair in both directions: first half driving second half,
 # then the reverse. gpioset is run in the background to hold the driven value
 # while gpioget reads it, then killed to release the line before the next read.
+# A directed test the probe ruled out is SKIPPED, not failed: the kernel refused
+# that direction before any wiring could be measured. A directed test whose probe
+# request failed for another reason is FAILED, because nothing ruled it out.
 #
 # A pair that does not follow is RECORDED rather than ending the run. Passing
 # pairs establish that those paths work; they cannot verify the jumper or pins
 # of a different pair. Listing both patterns lets the operator inspect the
 # failed pair's wiring, mapping, and output path without losing that evidence.
 HALF=$((GPIO_LINES / 2))
-TOTAL=$((HALF * 2))
+PAIRS_RUN=0
 PAIRS_PASSED=0
+PAIRS_SKIPPED=0
+PAIRS_FAULTED=0
 PAIRS_FAILED=""
 
 drive_and_read() {
@@ -125,12 +215,32 @@ run_direction() {
 			out=$((i + HALF))
 		fi
 		echo -n "Testing GPIO line pair: output=$out <--> input=$in ... "
-		if why=$(check_pair "$out" "$in"); then
-			echo "PASSED"
-			PAIRS_PASSED=$((PAIRS_PASSED + 1))
+		if [ -n "${DRIVE_FAULT[$out]+set}" ]; then
+			why="line $out could not be driven: ${DRIVE_FAULT[$out]}"
+		elif [ -n "${READ_FAULT[$in]+set}" ]; then
+			why="line $in could not be read: ${READ_FAULT[$in]}"
 		else
+			why=""
+		fi
+		if [ -n "$why" ]; then
 			echo "FAILED -- $why"
+			PAIRS_FAULTED=$((PAIRS_FAULTED + 1))
 			PAIRS_FAILED="${PAIRS_FAILED:+$PAIRS_FAILED; }$out->$in ($why)"
+		elif ! is_listed "$out" "$CAN_DRIVE"; then
+			echo "SKIPPED -- line $out cannot be driven: the kernel refused an output request"
+			PAIRS_SKIPPED=$((PAIRS_SKIPPED + 1))
+		elif ! is_listed "$in" "$CAN_READ"; then
+			echo "SKIPPED -- line $in cannot be read: the kernel refused an input request"
+			PAIRS_SKIPPED=$((PAIRS_SKIPPED + 1))
+		else
+			PAIRS_RUN=$((PAIRS_RUN + 1))
+			if why=$(check_pair "$out" "$in"); then
+				echo "PASSED"
+				PAIRS_PASSED=$((PAIRS_PASSED + 1))
+			else
+				echo "FAILED -- $why"
+				PAIRS_FAILED="${PAIRS_FAILED:+$PAIRS_FAILED; }$out->$in ($why)"
+			fi
 		fi
 	done
 }
@@ -139,13 +249,30 @@ run_direction forward
 run_direction reverse
 
 echo
+if [ "$PAIRS_RUN" -eq 0 ] && [ "$PAIRS_FAULTED" -eq 0 ]; then
+	echo "Error: no directed test could run -- no line the kernel can drive reaches a line it can read."
+	echo "       Probed: readable as input: ${CAN_READ:-none}; drivable as output: ${CAN_DRIVE:-none}."
+	echo "       Check which lines the EC lets the kernel drive and which it lets it read."
+	exit 2
+fi
+
 if [ -z "$PAIRS_FAILED" ]; then
-	echo "All $TOTAL GPIO line pair tests passed."
+	echo "All $PAIRS_RUN GPIO line pair tests passed."
+	if [ "$PAIRS_SKIPPED" -gt 0 ]; then
+		echo "       $PAIRS_SKIPPED direction(s) skipped: the kernel refused that request, so no wiring was measured on it."
+	fi
 	exit 0
 fi
 
+if [ "$PAIRS_FAULTED" -gt 0 ]; then
+	echo "Error: $PAIRS_FAULTED directed test(s) could not be set up: a line request failed for a reason other than a refused direction (see the Probe fault lines above)."
+	echo "       $PAIRS_PASSED of $PAIRS_RUN directed line-pair tests that could be set up passed."
+	echo "       $PAIRS_FAILED"
+	exit 1
+fi
+
 if [ "$PAIRS_PASSED" -eq 0 ]; then
-	echo "Error: no line pair responded, in either direction -- all $TOTAL failed."
+	echo "Error: no line pair responded, in either direction -- all $PAIRS_RUN failed."
 	echo "       Every input stayed at its idle level whatever was driven at the"
 	echo "       other end. Check the loopback jumpers, pin mapping, and output"
 	echo "       signals. This test cannot assign a cause from input reads alone."
@@ -153,7 +280,7 @@ if [ "$PAIRS_PASSED" -eq 0 ]; then
 	exit 2
 fi
 
-echo "Error: $PAIRS_PASSED of $TOTAL directed line-pair tests passed."
+echo "Error: $PAIRS_PASSED of $PAIRS_RUN directed line-pair tests passed."
 echo "       These directed pairs did not follow the driven value:"
 echo "       $PAIRS_FAILED"
 echo "       Passing pairs confirm only their own paths. Check the jumpers, pin"

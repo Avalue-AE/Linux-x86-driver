@@ -8,7 +8,7 @@ board actually does -- not what a build was told it would do.
 | Test | Needs | Answers |
 |---|---|---|
 | [`board-acceptance.sh`](board-acceptance.sh) | root, a matching board configuration | Installs missing dependencies, builds and loads the drivers, then tests every subsystem this board presents. Writes a Markdown report and ends on RELEASE or DEBUG. |
-| [`test-gpio.sh`](test-gpio.sh) | root, `gpiod` tools, loopback wiring | Does every GPIO line drive and read back, in both directions? |
+| [`test-gpio.sh`](test-gpio.sh) | root, `gpiod` tools, loopback wiring | Does every GPIO line drive and read back, in each direction the kernel allows? |
 
 Start with `board-acceptance.sh`: it covers all four subsystems and needs no
 wiring. `test-gpio.sh` goes further on GPIO alone, and is the one to reach
@@ -29,17 +29,40 @@ sudo ./test/test-gpio.sh
 This needs the GPIO driver loaded, root access, and the `gpiodetect`,
 `gpioget`, and `gpioset` tools. Wire each line in the first half of the
 board's GPIO lines to the matching line in the second half before running
-it. The test drives both directions and both values across every pair.
+it.
 
-**Every pair is tested, and a failing one does not end the run.** Passing pairs
-establish that those paths work, while failed pairs identify where to inspect
-the jumper, pin map, and output signal. Three outcomes are reported:
+**The test asks the kernel which way each line can go before it drives
+anything.** On a board whose GPIO bank belongs to the EC, each line has a fixed
+direction: the kernel refuses a request in the other direction with
+`Operation not supported`. So the test probes every line with the request it
+would need -- `gpioget` for a read, a short `gpioset` for a drive -- and runs
+only the directed tests the kernel allows. A direction the kernel refuses that
+way is reported as `SKIPPED`, not `FAILED`, because no wiring was measured on
+it. On a board whose lines can change direction, every direction is tested.
+The first line of output (`Probed line directions:`) says which lines were
+readable and which drivable.
+
+**Only that one refusal skips a test.** A request that fails for any other
+reason -- a line another process holds, for example -- says nothing about the
+line's direction. The test prints a `Probe fault:` line with the tool's own
+message, reports every pair that needs that request as `FAILED`, and exits 1,
+because a line that cannot be tested is not a line the EC ruled out. The
+refusal is recognised by its English text, so the probe runs `gpioget` and
+`gpioset` with `LC_ALL=C`: libgpiod prints the text through `strerror()`, which
+follows the caller's language, and a bench with a non-English `LANG` would
+otherwise see every line the EC fixed as a probe fault.
+
+**Every directed test that can run is run, and a failing one does not end the
+run.** Passing pairs establish that those paths work, while failed pairs identify
+where to inspect the jumper, pin map, and output signal. Four outcomes are
+reported:
 
 | outcome | exit | what it means |
 |---|---|---|
-| every pair followed | `0` | `All <N> GPIO line pair tests passed.` |
-| some followed, some did not | `1` | lists the directed pairs that did not follow; check each pair's wiring and output path before assigning cause |
+| every test that ran followed | `0` | `All <N> GPIO line pair tests passed.`, and the number of skipped directions if any |
+| some followed, some did not, or a line request failed for another reason | `1` | lists the directed pairs that did not follow, or could not be set up; check each pair's wiring and output path before assigning cause, and read the `Probe fault:` lines |
 | **no pair followed, either direction** | `2` | check loopback jumpers, pin mapping, and output signals; input reads alone do not assign a cause |
+| **no directed test could run** | `2` | the kernel refused every direction the probe tried; nothing was measured |
 
 Stopping at the first failing pair, as this used to, loses the pattern across
 all pairs. A passing pair does not verify a different pair's physical wiring.
@@ -180,9 +203,11 @@ What it checks, per area:
   a write-only PWM, the mismatch is a failure. Unload that older hwm module
   before rerunning acceptance so the new build can be inserted.
 - **gpio** — a gpiochip labelled `gpio` with an even, readable line count; every
-  line is read and the ones that refuse are **named**, not just counted; the
-  line map and the values at rest go into the report, so a loopback failure can
-  be read against them. When no chip is found, the report records what
+  line is read and the ones that refuse are **named**, not just counted. A line
+  the EC fixes as an output refuses an input request with "Operation not
+  supported"; that is the EC's direction, not a fault, so it is named as a fixed
+  output and the loopback test drives it instead. The line map and the values
+  at rest go into the report, so a loopback failure can be read against them. When no chip is found, the report records what
   `gpiodetect` *did* list, which character devices exist, what label each
   gpiochip carries in sysfs, and what the driver said in `dmesg` — because a
   driver that registered nothing, a chip under a different label, and output
@@ -217,8 +242,9 @@ flag:
   that sweep, and directed loopback readings on separate lines. Passing pairs
   identify working paths; they do not establish the wiring or driver state of
   another pair.
-  The read sweep requests every line as an input, so that direction snapshot
-  does not establish whether a board's physical pins have fixed directions.
+  The read sweep requests every line as an input, so its direction snapshot
+  does not establish a board's fixed directions; the loopback probe does, and
+  its directed tests are skipped where the kernel refuses a direction.
   The hold mode is recorded on a pass too, so the result says which libgpiod
   it passed with.
 - **Arm the watchdog?** Checks that it counts down, that a ping refreshes the

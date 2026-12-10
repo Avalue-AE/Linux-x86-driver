@@ -29,10 +29,9 @@ _Static_assert(CONFIG_CHIPID == 0x5571 || CONFIG_CHIPID == 0x5782 ||
 			CONFIG_CHIPID == 0x8987,
 	      "CONFIG_CHIPID " __stringify(CONFIG_CHIPID) " is not one of the ITE EC chips this HAL supports (0x5571, 0x5782, 0x5792, 0x8518, 0x8519, 0x8528, 0x8987)");
 
-static const u16 __ite_ec_index_ports[] = { ITE_EC_INDEX_PORT(0),
-					    ITE_EC_INDEX_PORT(1), 0x914 };
-static const u16 __ite_ec_data_ports[] = { ITE_EC_DATA_PORT(0),
-					   ITE_EC_DATA_PORT(1), 0x915 };
+/* Config index/data port pairs the EC may be strapped to, tried in order. */
+static const u16 __ite_ec_index_ports[] = { 0x2E, 0x4E, 0x914 };
+static const u16 __ite_ec_data_ports[] = { 0x2F, 0x4F, 0x915 };
 
 static struct ec_config __ite_ec_cfg = {
 	.index_port = 0,

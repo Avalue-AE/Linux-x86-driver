@@ -1045,12 +1045,17 @@ else
 
 			# Read every line. Keep per-line readings in the report while the
 			# terminal shows the number of high and low lines.
+			# The refusal below is recognised by its English text, which libgpiod
+			# prints through strerror() in the caller's locale; LC_ALL=C keeps a
+			# bench with another LANG from reading it as an unreadable line.
 			unreadable=""
+			fixed_outputs=""
+			gpio_fixed=0
 			gpio_high=0
 			gpio_low=0
 			gpio_unavailable=0
 			for ((i = 0; i < GPIO_LINES; i++)); do
-				if v=$(gpioget "$GPIO_CHIP" "$i" 2>/dev/null); then
+				if v=$(LC_ALL=C gpioget "$GPIO_CHIP" "$i" 2>&1); then
 					case "$v" in
 					0)
 						gpio_low=$((gpio_low + 1))
@@ -1067,9 +1072,22 @@ else
 						;;
 					esac
 				else
-					unreadable="${unreadable:+$unreadable }$i"
-					gpio_unavailable=$((gpio_unavailable + 1))
-					gpio_level="unreadable"
+					# The EC fixes some lines as outputs. The kernel refuses an
+					# input request on them, so they are not read back here; the
+					# loopback test drives them and checks what they do.
+					case "$v" in
+					*"Operation not supported"*)
+						fixed_outputs="${fixed_outputs:+$fixed_outputs }$i"
+						gpio_fixed=$((gpio_fixed + 1))
+						gpio_unavailable=$((gpio_unavailable + 1))
+						gpio_level="fixed output (the kernel refuses an input request)"
+						;;
+					*)
+						unreadable="${unreadable:+$unreadable }$i"
+						gpio_unavailable=$((gpio_unavailable + 1))
+						gpio_level="unreadable"
+						;;
+					esac
 				fi
 				if [ -n "$GPIO_VALUE_DETAIL" ]; then
 					GPIO_VALUE_DETAIL+=$'\n'
@@ -1077,7 +1095,12 @@ else
 				GPIO_VALUE_DETAIL+="line $i: $gpio_level"
 			done
 			if [ -z "$unreadable" ]; then
-				record PASS "gpio" "every line reads back" "all $GPIO_LINES lines readable"
+				if [ "$gpio_fixed" -eq 0 ]; then
+					record PASS "gpio" "every line reads back" "all $GPIO_LINES lines readable"
+				else
+					record PASS "gpio" "every line reads back" "all $((GPIO_LINES - gpio_fixed)) readable lines read back; $gpio_fixed fixed output(s) are not read back, see the next row"
+					record INFO "gpio" "fixed-direction lines" "line(s) $fixed_outputs are fixed as outputs by the EC, so the kernel will not read them as inputs; the loopback test drives them"
+				fi
 			else
 				record FAIL "gpio" "every line reads back" "line(s) $unreadable did not return a 0/1 reading"
 			fi
@@ -1125,17 +1148,25 @@ else
 			# the non-following paths without assigning a physical cause.
 			gpio_out=$(bash "$REPO_ROOT/test/test-gpio.sh" 2>&1)
 			gpio_rc=$?
-			GPIO_LOOPBACK_DETAIL=$(printf '%s\n' "$gpio_out" | grep -E '^Using gpioset hold:|^Testing GPIO line pair:|^Error:')  # unchecked-ok: an empty selection is called out in the report
-			gpio_passed=$(printf '%s\n' "$GPIO_LOOPBACK_DETAIL" | awk '/^Testing GPIO line pair: .* PASSED$/ { n++ } END { print n+0 }')  # unchecked-ok: printf of an already-captured variable cannot fail; the awk program always completes and its END block always prints a count (0 when nothing matched); this is only read inside the gpio_rc -eq 0 branch, so a parse failure reads as a suspiciously low "0/$GPIO_LINES passed" rather than a hidden pass
+			GPIO_LOOPBACK_DETAIL=$(printf '%s\n' "$gpio_out" | grep -E '^Using gpioset hold:|^Direction mode:|^Probed line directions:|^Testing GPIO line pair:|^Error:')  # unchecked-ok: an empty selection is called out in the report
+			gpio_passed=$(printf '%s\n' "$GPIO_LOOPBACK_DETAIL" | awk '/^Testing GPIO line pair: .* PASSED$/ { n++ } END { print n+0 }')  # unchecked-ok: printf of an already-captured variable cannot fail; the awk program always completes and its END block always prints a count (0 when nothing matched); this is only read inside the gpio_rc -eq 0 branch, so a parse failure reads as a suspiciously low "0/$gpio_run passed" rather than a hidden pass
+			gpio_skipped=$(printf '%s\n' "$GPIO_LOOPBACK_DETAIL" | awk '/^Testing GPIO line pair: .* SKIPPED -- / { n++ } END { print n+0 }')  # unchecked-ok: same as the PASSED count above -- an END block always prints a count, and a miscount shows in the "x/y" denominator rather than passing anything
+			gpio_run=$((GPIO_LINES - gpio_skipped))
 			gpio_failed=$(printf '%s\n' "$GPIO_LOOPBACK_DETAIL" | sed -nE 's/^Testing GPIO line pair: output=([0-9]+) <--> input=([0-9]+) \.\.\. FAILED.*/\1->\2/p' | awk '{ printf "%s%s", sep, $0; sep=", " } END { if (NR) print "" }')  # unchecked-ok: empty means the test failed before naming a pair
-			if [ "$gpio_rc" -eq 0 ]; then
-				record PASS "gpio" "loopback drive test" "$gpio_passed/$GPIO_LINES directed tests passed"
+			if [ "$gpio_run" -eq 0 ]; then
+				record FAIL "gpio" "loopback drive test" "no directed test could run -- the kernel refused every direction the probe tried (probed directions are in the GPIO details section of the report)"
+			elif [ "$gpio_rc" -eq 0 ]; then
+				if [ "$gpio_skipped" -gt 0 ]; then
+					record PASS "gpio" "loopback drive test" "$gpio_passed/$gpio_run directed tests passed; $gpio_skipped direction(s) skipped, the kernel refused them"
+				else
+					record PASS "gpio" "loopback drive test" "$gpio_passed/$gpio_run directed tests passed"
+				fi
 			elif [ "$gpio_rc" -eq 2 ]; then
 				# No pair followed. Input reads cannot separate missing jumpers,
 				# a wrong pin map, or outputs that never drove the physical pins.
-				record FAIL "gpio" "loopback drive test" "0/$GPIO_LINES directed tests passed; no pair followed -- check loopback jumpers, pin mapping, and output signals (details in report)"
+				record FAIL "gpio" "loopback drive test" "0/$gpio_run directed tests passed; no pair followed -- check loopback jumpers, pin mapping, and output signals (details in report)"
 			else
-				record FAIL "gpio" "loopback drive test" "$gpio_passed/$GPIO_LINES directed tests passed; failed ${gpio_failed:-before pair results (see report)}"
+				record FAIL "gpio" "loopback drive test" "$gpio_passed/$gpio_run directed tests passed; failed ${gpio_failed:-before pair results (see report)}"
 			fi
 
 			record INFO "gpio" "loopback details" "per-pair readings and test verdict are in the GPIO details section of the report"

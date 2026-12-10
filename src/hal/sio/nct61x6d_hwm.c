@@ -1,5 +1,6 @@
 
 #include <linux/io.h>
+#include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/string.h>
 #include <linux/types.h>
@@ -328,11 +329,25 @@ s32 hal_hwm_pwm_write(struct hal_hwm_sensor *sensor, const char *buf,
 {
 	u8 reg_value = 0;
 	u32 duty = 0;
+	int ret;
 
 	if (sensor == NULL || sensor->type != HWM_SENSOR_TYPE_PWM)
 		return -EINVAL;
 
-	duty = simple_strtoul(buf, NULL, 10);
+	/*
+	 * kstrtou32() takes the whole string as one decimal number (a single
+	 * trailing newline is fine) and refuses the rest: -EINVAL for a minus
+	 * sign, text, or digits followed by text, -ERANGE for a number past
+	 * u32. Either way nothing reaches the chip, the bank select below
+	 * included, so the fan keeps the duty it had. The lenient parse used
+	 * before read no sign and no error: it gave 0 for "-1" and "abc" and
+	 * the low 32 bits of "4294967296", so a mistyped write set the wrong
+	 * duty, often 0 %, and still reported success. A duty above 100 still
+	 * clamps to 100.
+	 */
+	ret = kstrtou32(buf, 10, &duty);
+	if (ret)
+		return ret;
 	if (duty > 100)
 		duty = 100;
 

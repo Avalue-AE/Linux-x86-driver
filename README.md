@@ -271,6 +271,14 @@ sudo make install
 
 **Note:** If you only built specific modules (e.g., `make watchdog`), `make install` will detect this and **only install the compiled modules**. It will not install uncompiled drivers.
 
+**Kylin (KySec):** Kylin's exec control refuses to load a module file it has not approved, so drivers that load fine by hand would fail at boot with `Permission denied`. When `kysec_set` is present, `make install` marks each installed module `verified` before loading it. If you copy the modules into place some other way, mark them yourself:
+
+```bash
+sudo kysec_set -n exectl -v verified /lib/modules/$(uname -r)/extra/<BOARD_NAME>/*.ko
+```
+
+Check a file's label with `kysec_get -n exectl <file>`.
+
 ---
 
 ## Uninstallation

@@ -23,8 +23,14 @@ ifneq ($(BOARD_BASE),)
     # Cleared before the base is read, so a value left afterwards is the base's own.
     CONFIG_BOARD_BASE :=
     include $(BOARD_BASE_CONFIG)
-    ifneq ($(strip $(CONFIG_BOARD_BASE)),)
+    ifneq ($(subst ",,$(strip $(CONFIG_BOARD_BASE))),)
         $(error $(BOARD_CONFIG) inherits $(BOARD_BASE_CONFIG), which sets CONFIG_BOARD_BASE itself)
     endif
     include $(BOARD_CONFIG)
 endif
+
+# make keeps a blank that ends a value, or that sits before a '#' comment, and
+# scripts/config.sh trims it. Kbuild builds source paths from the subsystem
+# keys, so each one is trimmed here, after the last file is read.
+$(foreach key,$(filter MAKE_WDT_% MAKE_GPIO_% MAKE_HWM_% MAKE_MISC_%,$(.VARIABLES)),\
+    $(eval $(key) := $$(strip $$($(key)))))
